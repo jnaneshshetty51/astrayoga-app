@@ -30,6 +30,7 @@ import {
   PRODUCTS_DATA,
 } from '@/data/mockYogaData';
 import { NotificationService } from '@/services/notificationService';
+import { SupabaseService } from '@/services/supabaseService';
 
 interface AppContextType {
   showAuthModal: boolean;
@@ -152,11 +153,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   useEffect(() => {
     loadPersistedData();
+    const unsubscribe = SupabaseService.subscribeToRealtimeChanges(() => {
+      loadPersistedData();
+    });
+    return () => {
+      unsubscribe();
+    };
   }, []);
 
   const loadPersistedData = async () => {
     try {
       setIsLoading(true);
+
+      // Hydrate live data from Supabase backend if configured
+      if (SupabaseService.isConfigured()) {
+        const [liveProducts, liveClasses, liveBookings, liveOrders, liveWellness] = await Promise.all([
+          SupabaseService.getProducts(),
+          SupabaseService.getClasses(),
+          SupabaseService.getUserBookings(INITIAL_USER.id),
+          SupabaseService.getUserOrders(INITIAL_USER.id),
+          SupabaseService.getWellnessCase(INITIAL_USER.id),
+        ]);
+
+        if (liveProducts && liveProducts.length > 0) setProducts(liveProducts);
+        if (liveClasses && liveClasses.length > 0) setClasses(liveClasses);
+        if (liveBookings && liveBookings.length > 0) setBookings(liveBookings);
+        if (liveOrders && liveOrders.length > 0) setOrders(liveOrders);
+        if (liveWellness) setWellnessCase(liveWellness);
+      }
+
       const [
         savedUser,
         savedClasses,
@@ -180,17 +205,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ]);
 
       if (savedUser) setUser(JSON.parse(savedUser));
-      if (savedClasses) setClasses(JSON.parse(savedClasses));
-      if (savedProducts) setProducts(JSON.parse(savedProducts));
+      if (savedClasses && (!SupabaseService.isConfigured() || classes.length === 0)) setClasses(JSON.parse(savedClasses));
+      if (savedProducts && (!SupabaseService.isConfigured() || products.length === 0)) setProducts(JSON.parse(savedProducts));
       if (savedCart) setCart(JSON.parse(savedCart));
-      if (savedOrders) setOrders(JSON.parse(savedOrders));
+      if (savedOrders && (!SupabaseService.isConfigured() || orders.length === 0)) setOrders(JSON.parse(savedOrders));
       if (savedAddresses) setAddresses(JSON.parse(savedAddresses));
       if (savedNotifications) setNotificationSettings(JSON.parse(savedNotifications));
       if (savedPayments) setPaymentHistory(JSON.parse(savedPayments));
 
-      if (savedBookings) {
+      if (savedBookings && bookings.length === 0) {
         setBookings(JSON.parse(savedBookings));
-      } else {
+      } else if (bookings.length === 0) {
         const initialBooking: Booking = {
           id: 'b-default-1',
           classId: 'class-1',
@@ -220,6 +245,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const newUser = { ...user, ...updated };
     setUser(newUser);
     await AsyncStorage.setItem(STORAGE_KEYS.USER, JSON.stringify(newUser));
+    await SupabaseService.syncUserProfile(newUser);
     showToast('Profile updated');
   };
 
@@ -388,6 +414,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     setWellnessCase(updatedCase);
     await AsyncStorage.setItem(STORAGE_KEYS.WELLNESS, JSON.stringify(updatedCase));
+
+    // Persist assessment to Supabase database
+    await SupabaseService.addWellnessAssessment(
+      user.id,
+      currentCase.id,
+      measurementsData,
+      checkInData,
+      therapistNoteData,
+      type
+    );
+
     showToast(`New ${type} Assessment recorded!`);
   };
 
@@ -408,16 +445,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { success: false, message: 'Class is fully booked.' };
     }
 
-    const newBooking: Booking = {
-      id: `b-${Date.now()}`,
-      classId: targetClass.id,
-      bookedAt: new Date().toISOString(),
-      status: 'upcoming',
-      classDetails: targetClass,
-      qrCode: `ASTRA-PASS-${Math.floor(1000 + Math.random() * 9000)}`,
-    };
+    // Call Supabase service for live DB insert
+    const createdBooking = await SupabaseService.createBooking(user.id, targetClass, user);
 
-    const updatedBookings = [newBooking, ...bookings];
+    const updatedBookings = [createdBooking, ...bookings];
     const updatedClasses = classes.map((c) =>
       c.id === classId ? { ...c, availableSeats: c.availableSeats - 1 } : c
     );
@@ -438,6 +469,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const cancelBooking = async (bookingId: string): Promise<{ success: boolean; message: string }> => {
     const targetBooking = bookings.find((b) => b.id === bookingId);
     if (!targetBooking) return { success: false, message: 'Booking not found.' };
+
+    await SupabaseService.cancelBooking(bookingId, targetBooking.classId);
 
     const updatedBookings = bookings.map((b) =>
       b.id === bookingId ? { ...b, status: 'cancelled' as const } : b
@@ -506,28 +539,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   ): Promise<{ success: boolean; orderId?: string; message: string }> => {
     if (cart.length === 0) return { success: false, message: 'Your cart is empty.' };
 
-    const rzpId = `pay_RZP_STORE_${Math.floor(10000 + Math.random() * 90000)}`;
-    const newOrderId = `ORD-${Math.floor(10000 + Math.random() * 90000)}`;
-    const newOrder: Order = {
-      id: newOrderId,
-      date: new Date().toISOString().split('T')[0],
-      items: [...cart],
-      totalAmount: cartTotal,
-      status: 'Processing',
-      paymentMethod: 'UPI / Card (Razorpay)',
-      razorpayPaymentId: rzpId,
-      deliveryAddress: deliveryAddress || 'Astra Yoga Studio Pickup / Home Address',
-    };
+    const newOrder = await SupabaseService.createOrder(
+      user.id,
+      cart,
+      cartTotal,
+      deliveryAddress || 'Astra Yoga Studio Pickup / Home Address',
+      user
+    );
 
     const newPaymentRecord: PaymentRecord = {
       id: `pay-${Date.now()}`,
       date: new Date().toISOString().split('T')[0],
-      title: `Studio Shop Order #${newOrderId}`,
+      title: `Studio Shop Order #${newOrder.id}`,
       category: 'Shop Order',
       amount: cartTotal,
       status: 'SUCCESS',
-      razorpayPaymentId: rzpId,
-      referenceId: newOrderId,
+      razorpayPaymentId: newOrder.razorpayPaymentId,
+      referenceId: newOrder.id,
     };
 
     const updatedOrders = [newOrder, ...orders];
@@ -549,35 +577,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const plan = MEMBERSHIP_PLANS.find((p) => p.id === planId);
     if (!plan) return { success: false, message: 'Membership plan not found.' };
 
-    const rzpPaymentId = `pay_RZP_MEMBERSHIP_${Math.floor(10000 + Math.random() * 90000)}`;
-    const today = new Date();
-    const expiry = new Date();
-    if (plan.billingCycle === 'Annual') {
-      expiry.setFullYear(today.getFullYear() + 1);
-    } else {
-      expiry.setMonth(today.getMonth() + 1);
-    }
-
-    const updatedMembership = {
-      planId: plan.id,
-      planTitle: plan.title,
-      type: plan.type,
-      status: 'Active' as const,
-      startDate: today.toISOString().split('T')[0],
-      expiryDate: expiry.toISOString().split('T')[0],
-      amountPaid: plan.price,
-      daysRemaining: plan.billingCycle === 'Annual' ? 365 : 30,
-      razorpayPaymentId: rzpPaymentId,
-    };
+    const updatedMembership = await SupabaseService.createMembershipRecord(
+      user.id,
+      plan.id,
+      plan.title,
+      plan.type,
+      plan.price,
+      plan.billingCycle,
+      user
+    );
 
     const newPaymentRecord: PaymentRecord = {
       id: `pay-${Date.now()}`,
-      date: today.toISOString().split('T')[0],
+      date: new Date().toISOString().split('T')[0],
       title: `${plan.title} Subscription`,
       category: 'Membership',
       amount: plan.price,
       status: 'SUCCESS',
-      razorpayPaymentId: rzpPaymentId,
+      razorpayPaymentId: updatedMembership.razorpayPaymentId,
       referenceId: plan.id,
     };
 
@@ -596,17 +613,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Admin Actions
   const addProduct = async (productData: Omit<Product, 'id'>) => {
-    const newProduct: Product = {
-      ...productData,
-      id: `prod-${Date.now()}`,
-    };
-    const updatedProducts = [newProduct, ...products];
+    const createdProduct = await SupabaseService.addProduct(productData);
+    const updatedProducts = [createdProduct, ...products];
     setProducts(updatedProducts);
     await AsyncStorage.setItem(STORAGE_KEYS.PRODUCTS, JSON.stringify(updatedProducts));
     showToast('Product added to studio catalog');
   };
 
   const updateProduct = async (id: string, productData: Partial<Product>) => {
+    await SupabaseService.updateProduct(id, productData);
     const updatedProducts = products.map((p) => (p.id === id ? { ...p, ...productData } : p));
     setProducts(updatedProducts);
     await AsyncStorage.setItem(STORAGE_KEYS.PRODUCTS, JSON.stringify(updatedProducts));
@@ -614,6 +629,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deleteProduct = async (id: string) => {
+    await SupabaseService.deleteProduct(id);
     const updatedProducts = products.filter((p) => p.id !== id);
     setProducts(updatedProducts);
     await AsyncStorage.setItem(STORAGE_KEYS.PRODUCTS, JSON.stringify(updatedProducts));
@@ -621,6 +637,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const updateOrderStatus = async (orderId: string, status: Order['status']) => {
+    await SupabaseService.updateOrderStatus(orderId, status);
     const updatedOrders = orders.map((o) => (o.id === orderId ? { ...o, status } : o));
     setOrders(updatedOrders);
     await AsyncStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(updatedOrders));
@@ -628,17 +645,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const addClass = async (classData: Omit<YogaClass, 'id'>) => {
-    const newClass: YogaClass = {
-      ...classData,
-      id: `class-${Date.now()}`,
-    };
-    const updatedClasses = [newClass, ...classes];
+    const createdClass = await SupabaseService.addClass(classData);
+    const updatedClasses = [createdClass, ...classes];
     setClasses(updatedClasses);
     await AsyncStorage.setItem(STORAGE_KEYS.CLASSES, JSON.stringify(updatedClasses));
     showToast('New studio class scheduled');
   };
 
   const deleteClass = async (id: string) => {
+    await SupabaseService.deleteClass(id);
     const updatedClasses = classes.filter((c) => c.id !== id);
     setClasses(updatedClasses);
     await AsyncStorage.setItem(STORAGE_KEYS.CLASSES, JSON.stringify(updatedClasses));

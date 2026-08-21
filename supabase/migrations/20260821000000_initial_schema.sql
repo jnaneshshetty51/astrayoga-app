@@ -321,6 +321,18 @@ ALTER TABLE public.case_documents ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;
 
+-- Role lookup helper (SECURITY DEFINER bypasses RLS on profiles so policies
+-- that check the caller's role don't recursively re-trigger themselves).
+CREATE OR REPLACE FUNCTION public.current_user_role()
+RETURNS public.app_role
+LANGUAGE sql
+SECURITY DEFINER
+STABLE
+SET search_path = public
+AS $$
+  SELECT role FROM public.profiles WHERE id = auth.uid();
+$$;
+
 -- Customer Self-Access RLS Policies
 CREATE POLICY "Profiles Self Access" ON public.profiles FOR ALL USING (auth.uid() = id);
 CREATE POLICY "Subscriptions Self Access" ON public.subscriptions FOR SELECT USING (auth.uid() = user_id);
@@ -331,15 +343,15 @@ CREATE POLICY "Customer Orders Read" ON public.orders FOR SELECT USING (auth.uid
 
 -- Staff & Role Access Policies
 CREATE POLICY "Therapist Wellness Access" ON public.wellness_cases FOR ALL USING (
-  EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role IN ('SUPER_ADMIN', 'ADMIN', 'THERAPIST'))
+  public.current_user_role() IN ('SUPER_ADMIN', 'ADMIN', 'THERAPIST')
 );
 
 CREATE POLICY "Super Admin Full Access Profiles" ON public.profiles FOR ALL USING (
-  EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role = 'SUPER_ADMIN')
+  public.current_user_role() = 'SUPER_ADMIN'
 );
 
 CREATE POLICY "Super Admin Audit Log Read" ON public.audit_logs FOR SELECT USING (
-  EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role IN ('SUPER_ADMIN', 'ADMIN'))
+  public.current_user_role() IN ('SUPER_ADMIN', 'ADMIN')
 );
 
 -- Public Read Catalog Policies

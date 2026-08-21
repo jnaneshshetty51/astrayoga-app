@@ -67,6 +67,26 @@ import {
 } from '../data/mockAdminData';
 import { daysBetween, formatDate } from '../lib/format';
 import {
+  AuthedStaffUser,
+  createAdminClassSession,
+  deleteAdminClassSession,
+  DashboardStats,
+  fetchAllClasses,
+  fetchAssessments,
+  fetchCurrentStaffUser,
+  fetchDashboardStats,
+  fetchHistoricalMeasurements,
+  fetchMembers,
+  fetchMembershipPlans,
+  fetchOrders,
+  fetchPersonalTraining,
+  fetchProductCategories,
+  fetchProducts,
+  fetchTodaysClasses,
+  fetchWellnessCases,
+  signOutStaffUser,
+} from '../lib/adminQueries';
+import {
   AdminOrder,
   AdminProduct,
   AdminRole,
@@ -82,6 +102,8 @@ import {
   GranularPermissionKey,
   HistoricalMeasurement,
   Member,
+  MembershipPlanAdmin,
+  PersonalTrainingSession,
   ProductCategory,
   ReturnRequest,
   RoleDefinition,
@@ -109,8 +131,38 @@ export type AdminTab =
 export function AdminDashboardContainer({ initialTab = 'dashboard' }: { initialTab?: AdminTab }) {
   const router = useRouter();
   const pathname = usePathname();
-  const [currentRole, setCurrentRole] = useState<AdminRole>('SUPER_ADMIN');
+  const [authUser, setAuthUser] = useState<AuthedStaffUser | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const currentRole: AdminRole = authUser?.role || 'STAFF';
   const [activeTab, setActiveTab] = useState<AdminTab>(initialTab);
+
+  useEffect(() => {
+    fetchCurrentStaffUser().then((user) => {
+      setAuthUser(user);
+      setAuthLoading(false);
+      if (!user) router.push('/login');
+    });
+  }, []);
+
+  const handleSignOut = async () => {
+    await signOutStaffUser();
+    router.push('/login');
+  };
+
+  useEffect(() => {
+    if (!authUser) return;
+    fetchDashboardStats().then(setDashboardStats).catch(() => {});
+    fetchTodaysClasses().then(setClassList).catch(() => {});
+    fetchMembers().then(setMemberList).catch(() => {});
+    fetchWellnessCases().then(setWellnessCaseList).catch(() => {});
+    fetchAssessments().then(setAssessmentList).catch(() => {});
+    fetchHistoricalMeasurements().then(setMeasurementList).catch(() => {});
+    fetchPersonalTraining().then(setPersonalTrainingList).catch(() => {});
+    fetchMembershipPlans().then(setMembershipPlanList).catch(() => {});
+    fetchProducts().then(setProductList).catch(() => {});
+    fetchOrders().then(setOrderList).catch(() => {});
+    fetchProductCategories().then(setCategoryList).catch(() => {});
+  }, [authUser]);
 
   useEffect(() => {
     const rawTab = pathname.split('/')[1] as AdminTab;
@@ -160,7 +212,7 @@ export function AdminDashboardContainer({ initialTab = 'dashboard' }: { initialT
   }>({ open: false, title: '', description: '', actionType: '' });
 
   // Classes & Live Sessions State
-  const [classList, setClassList] = useState<ScheduledClass[]>(MOCK_CLASSES);
+  const [classList, setClassList] = useState<ScheduledClass[]>([]);
   const [isCreateSessionModalOpen, setIsCreateSessionModalOpen] = useState<boolean>(false);
   const [newSessionForm, setNewSessionForm] = useState({
     title: '',
@@ -173,23 +225,19 @@ export function AdminDashboardContainer({ initialTab = 'dashboard' }: { initialT
     googleMeetUrl: '',
   });
 
-  const handleCreateSessionSubmit = (e: React.FormEvent) => {
+  const handleCreateSessionSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const meetId = Math.random().toString(36).substring(2, 7);
-    const newSession: ScheduledClass = {
-      id: `cls-${Date.now()}`,
+    const created = await createAdminClassSession({
       title: newSessionForm.title || 'Sunrise Vinyasa & Meditation Flow',
       classType: newSessionForm.classType,
       category: newSessionForm.category,
       instructorName: newSessionForm.instructorName,
       time: newSessionForm.time,
       date: newSessionForm.date,
-      bookedSeats: 0,
       totalCapacity: Number(newSessionForm.totalCapacity) || 20,
-      googleMeetUrl: newSessionForm.googleMeetUrl || `https://meet.google.com/ast-${meetId}`,
-      isLive: true,
-    };
-    setClassList((prev) => [newSession, ...prev]);
+      googleMeetUrl: newSessionForm.googleMeetUrl,
+    });
+    setClassList((prev) => [created, ...prev]);
     setIsCreateSessionModalOpen(false);
     setNewSessionForm({
       title: '',
@@ -204,7 +252,7 @@ export function AdminDashboardContainer({ initialTab = 'dashboard' }: { initialT
   };
 
   // Member Management & Credential Creation State
-  const [memberList, setMemberList] = useState<Member[]>(MOCK_MEMBERS);
+  const [memberList, setMemberList] = useState<Member[]>([]);
   const [isAddMemberModalOpen, setIsAddMemberModalOpen] = useState<boolean>(false);
   const [credentialSuccessModal, setCredentialSuccessModal] = useState<{
     open: boolean;
@@ -275,9 +323,12 @@ export function AdminDashboardContainer({ initialTab = 'dashboard' }: { initialT
   };
 
   // Longitudinal Wellness & Case Architecture State
-  const [wellnessCaseList, setWellnessCaseList] = useState<WellnessCaseFile[]>(MOCK_WELLNESS_CASES);
-  const [assessmentList, setAssessmentList] = useState<AssessmentRecord[]>(MOCK_ASSESSMENTS);
-  const [measurementList, setMeasurementList] = useState<HistoricalMeasurement[]>(MOCK_HISTORICAL_MEASUREMENTS);
+  const [wellnessCaseList, setWellnessCaseList] = useState<WellnessCaseFile[]>([]);
+  const [assessmentList, setAssessmentList] = useState<AssessmentRecord[]>([]);
+  const [measurementList, setMeasurementList] = useState<HistoricalMeasurement[]>([]);
+  const [personalTrainingList, setPersonalTrainingList] = useState<PersonalTrainingSession[]>([]);
+  const [membershipPlanList, setMembershipPlanList] = useState<MembershipPlanAdmin[]>([]);
+  const [dashboardStats, setDashboardStats] = useState<DashboardStats | null>(null);
 
   const [isCreateCaseModalOpen, setIsCreateCaseModalOpen] = useState<boolean>(false);
   const [isCreateAssessmentModalOpen, setIsCreateAssessmentModalOpen] = useState<boolean>(false);
@@ -460,9 +511,9 @@ export function AdminDashboardContainer({ initialTab = 'dashboard' }: { initialT
   };
 
   // Dedicated Commerce State (Products, Inventory, Orders, Categories, Coupons, Returns)
-  const [productList, setProductList] = useState<AdminProduct[]>(MOCK_PRODUCTS);
-  const [orderList, setOrderList] = useState<AdminOrder[]>(MOCK_ORDERS);
-  const [categoryList, setCategoryList] = useState<ProductCategory[]>(MOCK_CATEGORIES);
+  const [productList, setProductList] = useState<AdminProduct[]>([]);
+  const [orderList, setOrderList] = useState<AdminOrder[]>([]);
+  const [categoryList, setCategoryList] = useState<ProductCategory[]>([]);
   const [couponList, setCouponList] = useState<CommerceCoupon[]>(MOCK_COUPONS);
   const [returnList, setReturnList] = useState<ReturnRequest[]>(MOCK_RETURNS);
 
@@ -893,18 +944,9 @@ export function AdminDashboardContainer({ initialTab = 'dashboard' }: { initialT
     setIsCreateCouponModalOpen(false);
   };
 
-  const currentUser: AdminUser = {
-    ...CURRENT_ADMIN_USER,
-    role: currentRole,
-    name:
-      currentRole === 'SUPER_ADMIN'
-        ? 'Jnanesh Shetty'
-        : currentRole === 'THERAPIST'
-          ? 'Priya Sharma'
-          : currentRole === 'TRAINER'
-            ? 'Devan Nambiar'
-            : 'Anjali Verma',
-  };
+  const currentUser: AdminUser = authUser
+    ? { id: authUser.id, name: authUser.name, email: authUser.email, role: authUser.role, avatar: authUser.avatar }
+    : { ...CURRENT_ADMIN_USER, role: currentRole };
 
   const selectedMember = memberList.find((m) => m.id === selectedMemberId) || memberList[0] || MOCK_MEMBERS[0];
   const memberCases = wellnessCaseList.filter((c) => c.clientId === selectedMember.id);
@@ -1007,36 +1049,22 @@ export function AdminDashboardContainer({ initialTab = 'dashboard' }: { initialT
     setConfirmModal({ open: false, title: '', description: '', actionType: '' });
   };
 
+  if (authLoading) {
+    return (
+      <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: 'var(--bg-ivory)' }}>
+        <div className="skeleton-line" style={{ width: 200 }} />
+      </div>
+    );
+  }
+
+  if (!authUser) return null;
+
   return (
     <div className="admin-wrapper">
       {/* Sidebar Navigation */}
       <aside className="sidebar">
         <div className="brand-header">
           <AdminLogo size="md" variant="dark" />
-        </div>
-
-        {/* Role Switcher */}
-        <div style={{ marginBottom: 16 }}>
-          <div className="nav-section-title">VIEW AS</div>
-          <select
-            value={currentRole}
-            onChange={(e) => setCurrentRole(e.target.value as AdminRole)}
-            style={{
-              width: '100%',
-              padding: '8px 10px',
-              borderRadius: '8px',
-              backgroundColor: 'rgba(255, 255, 255, 0.1)',
-              color: '#FFFFFF',
-              border: '1px solid rgba(255, 255, 255, 0.2)',
-              fontSize: '12px',
-              fontWeight: 700,
-              cursor: 'pointer',
-            }}>
-            <option value="SUPER_ADMIN" style={{ color: '#000' }}>👑 Super Admin (Full Control)</option>
-            <option value="THERAPIST" style={{ color: '#000' }}>🌿 Therapist (Clients Only)</option>
-            <option value="TRAINER" style={{ color: '#000' }}>🧘 Personal Trainer</option>
-            <option value="STAFF" style={{ color: '#000' }}>📋 Staff & Desk</option>
-          </select>
         </div>
 
         {/* Sidebar Sections */}
@@ -1170,7 +1198,7 @@ export function AdminDashboardContainer({ initialTab = 'dashboard' }: { initialT
           </div>
           <button
             title="Sign Out"
-            onClick={() => router.push('/login')}
+            onClick={handleSignOut}
             style={{
               background: 'none',
               border: 'none',
@@ -1293,7 +1321,7 @@ export function AdminDashboardContainer({ initialTab = 'dashboard' }: { initialT
                     <span>Active Members</span>
                     <Users size={16} />
                   </div>
-                  <div className="kpi-value">892</div>
+                  <div className="kpi-value">{dashboardStats?.activeMembers ?? '—'}</div>
                   <div className="kpi-change">↑ View Member Directory →</div>
                 </div>
 
@@ -1302,8 +1330,8 @@ export function AdminDashboardContainer({ initialTab = 'dashboard' }: { initialT
                     <span>Active Subscriptions</span>
                     <Award size={16} />
                   </div>
-                  <div className="kpi-value">847</div>
-                  <div className="kpi-change">MRR: ₹8,42,000 →</div>
+                  <div className="kpi-value">{dashboardStats?.activeSubscriptions ?? '—'}</div>
+                  <div className="kpi-change">MRR: ₹{(dashboardStats?.mrrINR ?? 0).toLocaleString('en-IN')} →</div>
                 </div>
 
                 <div className="kpi-card" onClick={() => setActiveTab('finance')} style={{ cursor: 'pointer' }}>
@@ -1311,7 +1339,7 @@ export function AdminDashboardContainer({ initialTab = 'dashboard' }: { initialT
                     <span>Today's Revenue</span>
                     <DollarSign size={16} />
                   </div>
-                  <div className="kpi-value">₹28,450</div>
+                  <div className="kpi-value">₹{(dashboardStats?.todaysRevenueINR ?? 0).toLocaleString('en-IN')}</div>
                   <div className="kpi-change">Verified Server Webhook →</div>
                 </div>
 
@@ -1320,7 +1348,7 @@ export function AdminDashboardContainer({ initialTab = 'dashboard' }: { initialT
                     <span>Follow-ups Due</span>
                     <Heart size={16} />
                   </div>
-                  <div className="kpi-value">18 Due</div>
+                  <div className="kpi-value">{dashboardStats?.followUpsDue ?? '—'} Due</div>
                   <div className="kpi-change" style={{ color: 'var(--brand-terracotta)' }}>Review Therapist Schedule →</div>
                 </div>
               </div>
@@ -1368,7 +1396,7 @@ export function AdminDashboardContainer({ initialTab = 'dashboard' }: { initialT
                 <div className="data-card">
                   <h2 className="data-title" style={{ marginBottom: 16 }}>Expiring Passes & Action</h2>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                    {MOCK_MEMBERS.filter((m) => m.membershipStatus === 'Expiring' || m.membershipStatus === 'Active').map((m) => (
+                    {memberList.filter((m) => m.membershipStatus === 'Expiring' || m.membershipStatus === 'Active').map((m) => (
                       <div key={m.id} style={{ padding: 12, borderRadius: 12, backgroundColor: 'var(--bg-beige)', border: '1px solid var(--border-sand)' }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700, fontSize: 13 }}>
                           <span>{m.name}</span>
@@ -2073,7 +2101,7 @@ export function AdminDashboardContainer({ initialTab = 'dashboard' }: { initialT
                   </tr>
                 </thead>
                 <tbody>
-                  {MOCK_PERSONAL_TRAINING.map((pt) => (
+                  {personalTrainingList.map((pt) => (
                     <tr key={pt.id}>
                       <td style={{ fontWeight: 700 }}>{pt.clientName}</td>
                       <td>{pt.trainerName}</td>
@@ -2109,7 +2137,7 @@ export function AdminDashboardContainer({ initialTab = 'dashboard' }: { initialT
                   </tr>
                 </thead>
                 <tbody>
-                  {MOCK_MEMBERSHIP_PLANS.map((p) => (
+                  {membershipPlanList.map((p) => (
                     <tr key={p.id}>
                       <td style={{ fontWeight: 800 }}>{p.title}</td>
                       <td style={{ fontWeight: 700 }}>v{p.version}</td>
@@ -3447,7 +3475,7 @@ export function AdminDashboardContainer({ initialTab = 'dashboard' }: { initialT
                         </tr>
                       </thead>
                       <tbody>
-                        {MOCK_MEMBERS.map((m) => (
+                        {memberList.map((m) => (
                           <tr key={m.id}>
                             <td style={{ fontWeight: 800 }}>{m.name}</td>
                             <td>{m.membershipPlan}</td>

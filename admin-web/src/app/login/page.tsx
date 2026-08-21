@@ -1,18 +1,49 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Lock, Mail, Shield } from 'lucide-react';
+import { AlertCircle, Lock, Mail } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { AdminLogo } from '../../components/AdminLogo';
+import { createClient } from '../../utils/supabase/client';
+
+const STAFF_ROLES = ['SUPER_ADMIN', 'ADMIN', 'THERAPIST', 'TRAINER', 'STAFF'];
 
 export default function AdminLoginPage() {
   const router = useRouter();
-  const [email, setEmail] = useState('admin@astrayoga.in');
-  const [password, setPassword] = useState('••••••••••••');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
 
-  const handleLogin = (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    setError(null);
+    setLoading(true);
+
+    const supabase = createClient();
+    const { data, error: signInError } = await supabase.auth.signInWithPassword({ email, password });
+
+    if (signInError || !data.user) {
+      setError(signInError?.message ?? 'Unable to sign in.');
+      setLoading(false);
+      return;
+    }
+
+    const { data: profile, error: profileError } = await supabase
+      .from('profiles')
+      .select('role')
+      .eq('id', data.user.id)
+      .single();
+
+    if (profileError || !profile || !STAFF_ROLES.includes(profile.role)) {
+      await supabase.auth.signOut();
+      setError('This account does not have staff access to the Super Admin dashboard.');
+      setLoading(false);
+      return;
+    }
+
     router.push('/');
+    router.refresh();
   };
 
   return (
@@ -28,6 +59,8 @@ export default function AdminLoginPage() {
             <div style={{ position: 'relative' }}>
               <input
                 type="email"
+                required
+                autoComplete="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 style={{ width: '100%', padding: '12px 14px 12px 40px', borderRadius: 10, border: '1px solid #DDD', fontSize: 14 }}
@@ -41,6 +74,8 @@ export default function AdminLoginPage() {
             <div style={{ position: 'relative' }}>
               <input
                 type="password"
+                required
+                autoComplete="current-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 style={{ width: '100%', padding: '12px 14px 12px 40px', borderRadius: 10, border: '1px solid #DDD', fontSize: 14 }}
@@ -49,10 +84,29 @@ export default function AdminLoginPage() {
             </div>
           </div>
 
+          {error && (
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, padding: '10px 12px', borderRadius: 10, backgroundColor: '#FDF4F0', color: '#D97757', fontSize: 12, fontWeight: 600 }}>
+              <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 1 }} />
+              <span>{error}</span>
+            </div>
+          )}
+
           <button
             type="submit"
-            style={{ marginTop: 8, padding: '14px', borderRadius: 10, backgroundColor: '#556B2F', color: '#FFF', fontWeight: 800, fontSize: 14, border: 'none', cursor: 'pointer' }}>
-            Authenticate & Access Shala OS
+            disabled={loading}
+            style={{
+              marginTop: 8,
+              padding: '14px',
+              borderRadius: 10,
+              backgroundColor: '#556B2F',
+              color: '#FFF',
+              fontWeight: 800,
+              fontSize: 14,
+              border: 'none',
+              cursor: loading ? 'default' : 'pointer',
+              opacity: loading ? 0.7 : 1,
+            }}>
+            {loading ? 'Signing in…' : 'Authenticate & Access Shala OS'}
           </button>
         </form>
       </div>
